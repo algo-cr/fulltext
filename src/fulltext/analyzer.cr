@@ -101,6 +101,20 @@ module Fulltext
 
     DEFAULT_STOPWORD_TABLE = StopwordTable.new(DEFAULT_STOPWORDS)
 
+    # 256-byte ASCII character class table:
+    #   0 = delimiter / non-alnum
+    #   1 = lowercase a-z or digit 0-9
+    #   2 = uppercase A-Z
+    private ASCII_CLASS = Slice(UInt8).new(256) do |i|
+      if (i >= 0x61 && i <= 0x7A) || (i >= 0x30 && i <= 0x39)
+        1_u8
+      elsif i >= 0x41 && i <= 0x5A
+        2_u8
+      else
+        0_u8
+      end
+    end
+
     getter? remove_stopwords : Bool
     getter? stem : Bool
     getter stopwords : Set(String)
@@ -123,6 +137,7 @@ module Fulltext
     protected def each_raw_ascii_token_bytes(text : String, & : Bytes, Int32 ->) : Nil
       src = text.to_unsafe
       slen = text.bytesize
+      cls = ASCII_CLASS.to_unsafe
       stack_buf = uninitialized UInt8[256]
       heap_buf : Bytes? = nil
       buf_ptr = stack_buf.to_unsafe
@@ -131,28 +146,24 @@ module Fulltext
       pos = 0
       i = 0
       while i < slen
-        b = src[i]
-        unless ascii_alnum?(b)
+        c = cls[src[i]]
+        if c == 0_u8
           i += 1
           next
         end
 
         start = i
-        has_upper = false
+        has_upper = c
+        i += 1
         while i < slen
-          ch = src[i]
-          if (ch >= 0x61_u8 && ch <= 0x7A_u8) || (ch >= 0x30_u8 && ch <= 0x39_u8)
-            i += 1
-          elsif ch >= 0x41_u8 && ch <= 0x5A_u8
-            has_upper = true
-            i += 1
-          else
-            break
-          end
+          c2 = cls[src[i]]
+          break if c2 == 0_u8
+          has_upper |= c2
+          i += 1
         end
 
         tlen = i - start
-        if !has_upper
+        if (has_upper & 2_u8) == 0_u8
           yield Slice.new(src + start, tlen), pos
         else
           if tlen > buf_cap
@@ -165,8 +176,8 @@ module Fulltext
           end
           j = 0
           while j < tlen
-            c = src[start + j]
-            buf_ptr[j] = (c >= 0x41_u8 && c <= 0x5A_u8) ? (c | 0x20_u8) : c
+            ch = src[start + j]
+            buf_ptr[j] = (ch &- 0x41_u8) <= 25_u8 ? (ch | 0x20_u8) : ch
             j += 1
           end
           yield Slice.new(buf_ptr, tlen), pos

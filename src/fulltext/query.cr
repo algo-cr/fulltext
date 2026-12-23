@@ -68,7 +68,41 @@ module Fulltext
   end
 
   # Exact glob wildcard matcher supporting `*` (0 or more chars) and `?` (1 char).
+  # Zero-allocation byte-scanning fast path for ASCII inputs.
   def self.wildcard_match?(pattern : String, text : String) : Bool
+    if pattern.ascii_only? && text.ascii_only?
+      pptr = pattern.to_unsafe
+      tptr = text.to_unsafe
+      pn = pattern.bytesize
+      tn = text.bytesize
+      pi = 0
+      ti = 0
+      star_pi = -1
+      star_ti = 0
+
+      while ti < tn
+        if pi < pn && (pptr[pi] == '?'.ord.to_u8 || pptr[pi] == tptr[ti])
+          pi += 1
+          ti += 1
+        elsif pi < pn && pptr[pi] == '*'.ord.to_u8
+          star_pi = pi
+          star_ti = ti
+          pi += 1
+        elsif star_pi >= 0
+          pi = star_pi + 1
+          star_ti += 1
+          ti = star_ti
+        else
+          return false
+        end
+      end
+
+      while pi < pn && pptr[pi] == '*'.ord.to_u8
+        pi += 1
+      end
+      return pi == pn
+    end
+
     p_chars = pattern.chars
     t_chars = text.chars
     pn = p_chars.size
@@ -156,6 +190,52 @@ module Fulltext
 
     ap = a.to_unsafe
     bp = b.to_unsafe
+
+    if n <= 64
+      buf0 = uninitialized StaticArray(Int32, 65)
+      buf1 = uninitialized StaticArray(Int32, 65)
+      buf2 = uninitialized StaticArray(Int32, 65)
+      p2 = buf0.to_unsafe
+      p1 = buf1.to_unsafe
+      cu = buf2.to_unsafe
+
+      j = 0
+      while j <= n
+        p2[j] = 0
+        p1[j] = j
+        j += 1
+      end
+
+      i = 1
+      while i <= m
+        cu[0] = i
+        row_min = i
+        ai = ap[i - 1]
+        j = 1
+        while j <= n
+          bj = bp[j - 1]
+          cost = ai == bj ? 0 : 1
+          del = p1[j] + 1
+          ins = cu[j - 1] + 1
+          sub = p1[j - 1] + cost
+          best = del < ins ? del : ins
+          best = sub if sub < best
+          if i > 1 && j > 1 && ai == bp[j - 2] && ap[i - 2] == bj
+            trans = p2[j - 2] + 1
+            best = trans if trans < best
+          end
+          cu[j] = best
+          row_min = best if best < row_min
+          j += 1
+        end
+        return max_dist + 1 if row_min > max_dist
+        p2, p1, cu = p1, cu, p2
+        i += 1
+      end
+
+      return p1[n]
+    end
+
     prev2 = Array(Int32).new(n + 1, 0)
     prev1 = Array(Int32).new(n + 1) { |j| j }
     curr = Array(Int32).new(n + 1, 0)
@@ -461,23 +541,26 @@ module Fulltext
 
     private def parse_or(tokens : Array(Token), pos : Int32) : {Query, Int32}
       left, pos = parse_and(tokens, pos)
-      clauses = [BooleanClause.new(left, Occur::Should)]
-      is_or = false
+      return {left, pos} unless tokens[pos].kind == TokKind::Or
 
+      clauses = [BooleanClause.new(left, Occur::Should)]
       while tokens[pos].kind == TokKind::Or
-        is_or = true
         pos += 1
         right, pos = parse_and(tokens, pos)
         clauses << BooleanClause.new(right, Occur::Should)
       end
 
-      return {left, pos} unless is_or
       {BooleanQuery.new(clauses), pos}
     end
 
     private def parse_and(tokens : Array(Token), pos : Int32) : {Query, Int32}
-      items = [] of {Query, Occur?}
       q, occ, pos = parse_unary(tokens, pos)
+      tok = tokens[pos]
+      if (tok.kind.eof? || tok.kind.r_paren? || tok.kind.or?) && (occ.nil? || occ.should?)
+        return {q, pos}
+      end
+
+      items = Array({Query, Occur?}).new(4)
       items << {q, occ}
 
       loop do
@@ -498,12 +581,9 @@ module Fulltext
         end
       end
 
-      if items.size == 1 && (items[0][1].nil? || items[0][1] == Occur::Should)
-        return {items[0][0], pos}
-      end
-
-      clauses = items.map do |item_q, item_occ|
-        BooleanClause.new(item_q, item_occ || @default_occur)
+      clauses = Array(BooleanClause).new(items.size)
+      items.each do |item_q, item_occ|
+        clauses << BooleanClause.new(item_q, item_occ || @default_occur)
       end
       {BooleanQuery.new(clauses), pos}
     end

@@ -824,20 +824,32 @@ module Fulltext
 
           prev_did = first_did
           pi = s + 1
-          while pi < e
-            did = p_dids[pi]
-            delta_u = did.unsafe_as(UInt64) &- prev_did.unsafe_as(UInt64)
-            pos = write_uvarint_ptr(buf, pos, delta_u)
-            pos = write_uvarint_ptr(buf, pos, p_tfs[pi].to_u64)
-            if has_pos
+          if has_pos
+            while pi < e
+              did = p_dids[pi]
+              delta_u = did.unsafe_as(UInt64) &- prev_did.unsafe_as(UInt64)
+              tf_i = p_tfs[pi]
               ps = p_pstarts[pi]
               pe = p_pstarts[pi + 1]
               pc = pe - ps
               if pc == 1
-                buf[pos] = 1_u8
-                pos += 1
-                pos = write_uvarint_ptr(buf, pos, p_pos[ps].to_u64)
+                p0 = p_pos[ps]
+                if delta_u < 0x80_u64 && tf_i < 0x80 && p0 >= 0 && p0 < 0x80
+                  buf[pos] = delta_u.to_u8
+                  buf[pos + 1] = tf_i.to_u8
+                  buf[pos + 2] = 1_u8
+                  buf[pos + 3] = p0.to_u8
+                  pos += 4
+                else
+                  pos = write_uvarint_ptr(buf, pos, delta_u)
+                  pos = write_uvarint_ptr(buf, pos, tf_i.to_u64)
+                  buf[pos] = 1_u8
+                  pos += 1
+                  pos = write_uvarint_ptr(buf, pos, p0.to_u64)
+                end
               else
+                pos = write_uvarint_ptr(buf, pos, delta_u)
+                pos = write_uvarint_ptr(buf, pos, tf_i.to_u64)
                 pos = write_uvarint_ptr(buf, pos, pc.to_u64)
                 prev_p = 0
                 k = ps
@@ -848,9 +860,25 @@ module Fulltext
                   k += 1
                 end
               end
+              prev_did = did
+              pi += 1
             end
-            prev_did = did
-            pi += 1
+          else
+            while pi < e
+              did = p_dids[pi]
+              delta_u = did.unsafe_as(UInt64) &- prev_did.unsafe_as(UInt64)
+              tf_i = p_tfs[pi]
+              if delta_u < 0x80_u64 && tf_i < 0x80
+                buf[pos] = delta_u.to_u8
+                buf[pos + 1] = tf_i.to_u8
+                pos += 2
+              else
+                pos = write_uvarint_ptr(buf, pos, delta_u)
+                pos = write_uvarint_ptr(buf, pos, tf_i.to_u64)
+              end
+              prev_did = did
+              pi += 1
+            end
           end
         end
 
@@ -955,6 +983,19 @@ module Fulltext
         prev_id = first_id
         i = 1
         while i < doc_table_count
+          if pos + 2 <= len
+            b0 = ptr[pos]
+            b1 = ptr[pos + 1]
+            if ((b0 | b1) & 0x80_u8) == 0_u8
+              did = (prev_id.unsafe_as(UInt64) &+ b0.to_u64).unsafe_as(Int64)
+              doc_ids << did
+              doc_lengths << b1.to_i32
+              prev_id = did
+              pos += 2
+              i += 1
+              next
+            end
+          end
           delta, pos = read_uvarint_ptr(ptr, pos, len)
           dlen, pos = read_uvarint_ptr(ptr, pos, len)
           did = (prev_id.unsafe_as(UInt64) &+ delta).unsafe_as(Int64)
@@ -1022,13 +1063,30 @@ module Fulltext
 
           prev_did = did
           pi = 1
-          while pi < pcount
-            ddelta, pos = read_uvarint_ptr(ptr, pos, len)
-            tf_u, pos = read_uvarint_ptr(ptr, pos, len)
-            did = (prev_did.unsafe_as(UInt64) &+ ddelta).unsafe_as(Int64)
-            posting_doc_ids << did
-            posting_tfs << tf_u.to_i32
-            if has_positions
+          if has_positions
+            while pi < pcount
+              if pos + 4 <= len
+                b0 = ptr[pos]
+                b1 = ptr[pos + 1]
+                b2 = ptr[pos + 2]
+                b3 = ptr[pos + 3]
+                if ((b0 | b1 | b3) & 0x80_u8) == 0_u8 && b2 == 1_u8
+                  did = (prev_did.unsafe_as(UInt64) &+ b0.to_u64).unsafe_as(Int64)
+                  posting_doc_ids << did
+                  posting_tfs << b1.to_i32
+                  posting_pos_starts << posting_positions.size
+                  posting_positions << b3.to_i32
+                  prev_did = did
+                  pos += 4
+                  pi += 1
+                  next
+                end
+              end
+              ddelta, pos = read_uvarint_ptr(ptr, pos, len)
+              tf_u, pos = read_uvarint_ptr(ptr, pos, len)
+              did = (prev_did.unsafe_as(UInt64) &+ ddelta).unsafe_as(Int64)
+              posting_doc_ids << did
+              posting_tfs << tf_u.to_i32
               posting_pos_starts << posting_positions.size
               pc_u, pos = read_uvarint_ptr(ptr, pos, len)
               raise Error.new("Corrupted segment: position count #{pc_u} exceeds remaining bytes") if pc_u > (len - pos).to_u64
@@ -1047,9 +1105,32 @@ module Fulltext
                   k += 1
                 end
               end
+              prev_did = did
+              pi += 1
             end
-            prev_did = did
-            pi += 1
+          else
+            while pi < pcount
+              if pos + 2 <= len
+                b0 = ptr[pos]
+                b1 = ptr[pos + 1]
+                if ((b0 | b1) & 0x80_u8) == 0_u8
+                  did = (prev_did.unsafe_as(UInt64) &+ b0.to_u64).unsafe_as(Int64)
+                  posting_doc_ids << did
+                  posting_tfs << b1.to_i32
+                  prev_did = did
+                  pos += 2
+                  pi += 1
+                  next
+                end
+              end
+              ddelta, pos = read_uvarint_ptr(ptr, pos, len)
+              tf_u, pos = read_uvarint_ptr(ptr, pos, len)
+              did = (prev_did.unsafe_as(UInt64) &+ ddelta).unsafe_as(Int64)
+              posting_doc_ids << did
+              posting_tfs << tf_u.to_i32
+              prev_did = did
+              pi += 1
+            end
           end
         end
 
