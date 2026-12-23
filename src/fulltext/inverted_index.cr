@@ -2880,25 +2880,25 @@ module Fulltext
       end
 
       acc = if !musts.empty?
-              cur = if musts.size == 2 && musts[0].is_a?(TermQuery) && musts[1].is_a?(TermQuery) &&
-                       musts[0].boost == 1.0 && musts[1].boost == 1.0
-                      t0 = single_term_query_tid(musts[0])
-                      t1 = single_term_query_tid(musts[1])
-                      if t0 >= 0 && t1 >= 0
-                        score_conjunctive_2_idocs(t0, t1, corpus_stats)
-                      else
-                        [] of {Int32, Float64}
-                      end
-                    else
-                      c0 = evaluate_query_idocs(musts[0], corpus_stats)
-                      mi = 1
-                      while mi < musts.size && !c0.empty?
-                        nxt = evaluate_query_idocs(musts[mi], corpus_stats)
-                        c0 = intersect_sorted_idocs(c0, nxt)
-                        mi += 1
-                      end
-                      c0
-                    end
+              cur : Array({Int32, Float64})? = nil
+              if musts.size == 2 && musts[0].is_a?(TermQuery) && musts[1].is_a?(TermQuery) &&
+                 musts[0].boost == 1.0 && musts[1].boost == 1.0
+                t0 = single_term_query_tid(musts[0])
+                t1 = single_term_query_tid(musts[1])
+                if t0 >= 0 && t1 >= 0
+                  cur = score_conjunctive_2_idocs(t0, t1, corpus_stats)
+                end
+              end
+              if cur.nil?
+                c0 = evaluate_query_idocs(musts[0], corpus_stats)
+                mi = 1
+                while mi < musts.size && !c0.empty?
+                  nxt = evaluate_query_idocs(musts[mi], corpus_stats)
+                  c0 = intersect_sorted_idocs(c0, nxt)
+                  mi += 1
+                end
+                cur = c0
+              end
 
               unless cur.empty? || shoulds.empty?
                 shoulds.each do |sq|
