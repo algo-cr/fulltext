@@ -1,6 +1,6 @@
 # fulltext
 
-Pure-Crystal, zero-dependency full-text and trigram search engine providing Unicode text analysis, Porter stemming, Okapi BM25 ranking with exact WAND top-k pruning, Lucene-style query parsing, snippet highlighting, adaptive trigram skip-indexing, and CRC32-verified immutable binary segments.
+Pure-Crystal full-text and trigram search engine providing Unicode text analysis, Porter stemming, Okapi BM25 ranking with exact WAND top-k pruning, Lucene-style query parsing, snippet highlighting, adaptive trigram skip-indexing (via `algo-cr/trigram`), and CRC32-verified immutable binary segments.
 
 ## Features
 
@@ -8,7 +8,7 @@ Pure-Crystal, zero-dependency full-text and trigram search engine providing Unic
 - **In-memory inverted index (`Fulltext::InvertedIndex`):** Thread-safe (`Sync::Mutex`) positional inverted index with Okapi BM25 ranking, exact WAND (Weak-AND) early termination for top-k disjunctive search, incremental `add_document`/`update_document`/`delete_document`, tombstone `compact!`, stored document fields, cardinality caps (`max_terms`/`max_docs`), exact & sloppy phrase search, and prefix search.
 - **Structured query engine & parser (`Fulltext::QueryParser` & `Fulltext::Query`):** Lucene-style syntax supporting boolean operators (`AND`, `OR`, `NOT`, `+`, `-`, grouping), quoted phrases with slop (`"streaming engine"~2`), prefix (`datab*`), wildcard (`c?yst*l`), Damerau-Levenshtein fuzzy (`crytsal~1`), clause boosts (`^2.5`), and standalone snippet highlighting (`Fulltext.highlight`).
 - **Immutable binary segments (`Fulltext::InvertedIndexSegment` / `Fulltext::Segment`):** Deterministic delta-varint compressed term dictionary & posting lists with optional positions, custom stop-word persistence (v2 with v1 compatibility), IEEE CRC32 integrity verification, streaming `Builder`, and cross-segment `CorpusStats.merge` BM25 normalization.
-- **Adaptive trigram skip-index (`Fulltext::TrigramIndex`):** Power-of-2 bitset (8 KiB..128 KiB) indexing lowercase 3-byte trigrams with FNV-1a + SplitMix64 double hashing, precomputed query hashes, and compact binary serialization.
+- **Adaptive trigram skip-index (`Fulltext::TrigramIndex` -> `Trigram::Index`):** Powered by `algo-cr/trigram` — power-of-2 bitset (8 KiB..128 KiB) indexing lowercase 3-byte trigrams with FNV-1a + SplitMix64 double hashing, precomputed query hashes, and compact binary serialization.
 
 ## Installation
 
@@ -21,7 +21,7 @@ dependencies:
     branch: main
 ```
 
-Zero third-party shard dependencies — uses Crystal stdlib (`sync`, `digest/crc32`) only.
+Depends on [`algo-cr/trigram`](https://github.com/algo-cr/trigram) and Crystal stdlib (`sync`, `digest/crc32`).
 
 ## Quick Example
 

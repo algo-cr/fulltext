@@ -5,10 +5,14 @@ authors:
   - Stephen Belanger
 
 description: |
-  Pure-Crystal, zero-dependency full-text and trigram search engine with
-  Unicode analysis, Porter stemming, Okapi BM25 ranking, WAND top-k pruning,
-  Lucene-style query parsing, snippet highlighting, and CRC32-verified immutable
-  binary segments.
+  Pure-Crystal full-text and trigram search engine with Unicode analysis,
+  Porter stemming, Okapi BM25 ranking, WAND top-k pruning, Lucene-style query
+  parsing, snippet highlighting, and CRC32-verified immutable binary segments.
+
+dependencies:
+  trigram:
+    github: algo-cr/trigram
+    branch: main
 
 crystal: '>= 1.22.0'
 license: MIT

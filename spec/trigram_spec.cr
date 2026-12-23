@@ -71,21 +71,21 @@ describe Fulltext::TrigramIndex do
     restored.might_contain?("deadlock").should be_false
 
     # Truncated header
-    expect_raises(Fulltext::Error, /EOF/) do
+    expect_raises(Trigram::Error, /EOF/) do
       TrigramIndex.from_bytes(Bytes[1_u8, 2_u8])
     end
 
     # Corrupted non-power-of-two length
     bad_len = Bytes.new(4)
     IO::ByteFormat::LittleEndian.encode(1234_u32, bad_len)
-    expect_raises(Fulltext::Error, /Corrupted/) do
+    expect_raises(Trigram::Error, /Corrupted/) do
       TrigramIndex.from_bytes(bad_len)
     end
 
     # Truncated bitmap body
     trunc = Bytes.new(10, 0_u8)
     IO::ByteFormat::LittleEndian.encode(64_u32, trunc[0, 4])
-    expect_raises(Fulltext::Error, /EOF/) do
+    expect_raises(Trigram::Error, /EOF/) do
       TrigramIndex.from_bytes(trunc)
     end
   end
