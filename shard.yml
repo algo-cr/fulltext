@@ -1,6 +1,5 @@
 name: fulltext
-version: 0.1.0
-
+version: 1.0.0
 authors:
   - Stephen Belanger
 
@@ -13,6 +12,10 @@ dependencies:
   trigram:
     github: algo-cr/trigram
     branch: main
+
+homepage: https://github.com/algo-cr/fulltext
+repository: https://github.com/algo-cr/fulltext
+documentation: https://algo-cr.github.io/fulltext
 
 crystal: '>= 1.22.0'
 license: MIT

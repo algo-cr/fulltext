@@ -42,5 +42,5 @@ require "./fulltext/inverted_index"
 # ```
 module Fulltext
   # Current semantic version of the `fulltext` shard.
-  VERSION = "0.1.0"
+  VERSION = "1.0.0"
 end
