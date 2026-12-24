@@ -6,11 +6,26 @@ require "./query"
 module Fulltext
   # Global corpus-wide BM25 statistics used to compute consistent BM25 scores
   # across multiple batches, partitions, or cold storage segments.
+  #
+  # ```
+  # seg_a = Fulltext::Segment.build([{1_i64, "Crystal streaming engine"}])
+  # seg_b = Fulltext::Segment.build([{2_i64, "Crystal columnar database"}])
+  # stats = Fulltext::CorpusStats.merge([seg_a.corpus_stats, seg_b.corpus_stats])
+  #
+  # hits_a = seg_a.search("crystal", corpus_stats: stats)
+  # hits_b = seg_b.search("crystal", corpus_stats: stats)
+  # ```
   struct CorpusStats
+    # Total number of indexed documents across the corpus.
     getter doc_count : Int64
+
+    # Average analyzed token count per document across the corpus.
     getter avgdl : Float64
+
+    # Document frequency (`term => document_count`) map for analyzed terms.
     getter df : Hash(String, Int64)
 
+    # Creates a `CorpusStats` snapshot from `doc_count`, `avgdl`, and per-term `df`.
     def initialize(
       @doc_count : Int64,
       @avgdl : Float64,
@@ -18,6 +33,9 @@ module Fulltext
     )
     end
 
+    # Merges multiple per-segment `CorpusStats` snapshots into a single global
+    # statistics object by summing document counts, total token lengths, and
+    # per-term document frequencies.
     def self.merge(segments : Array(CorpusStats)) : CorpusStats
       total_docs = 0_i64
       total_len = 0.0
@@ -38,10 +56,17 @@ module Fulltext
 
   # Compact sorted posting entry stored inside an immutable `InvertedIndexSegment`.
   struct SegmentPosting
+    # External document identifier.
     getter doc_id : Int64
+
+    # Term frequency (number of occurrences of the term in `doc_id`).
     getter tf : Int32
+
+    # Zero-based original token positions of the term in `doc_id` (empty when
+    # the segment was built with `include_positions: false`).
     getter positions : Array(Int32)
 
+    # Creates a `SegmentPosting` for `doc_id` with term frequency `tf` and optional `positions`.
     def initialize(@doc_id : Int64, @tf : Int32, @positions : Array(Int32) = [] of Int32)
     end
   end
@@ -51,22 +76,59 @@ module Fulltext
   #
   # Stores a lexicographically sorted term dictionary with delta-varint
   # compressed sorted `doc_id` posting lists (plus optional delta-varint
-  # token positions) and an IEEE CRC32 integrity checksum.
+  # token positions), analyzer configuration (including custom stop words in v2),
+  # and a trailing IEEE CRC32 integrity checksum.
+  #
+  # ```
+  # seg = Fulltext::InvertedIndexSegment.build([
+  #   {1_i64, "Crystal streaming search engine"},
+  #   {2_i64, "Distributed columnar storage"},
+  # ])
+  # bytes = seg.to_bytes
+  # restored = Fulltext::InvertedIndexSegment.from_bytes(bytes)
+  # restored.search("streaming search", limit: 5).first[0] # => 1_i64
+  # ```
   class InvertedIndexSegment
-    MAGIC                 = Bytes[81, 70, 84, 83] # "QFTS"
-    VERSION_V1            =      1_u16
-    VERSION               =      2_u16
-    FLAG_POSITIONS        = 0x0001_u16
-    FLAG_CUSTOM_STOPWORDS = 0x0002_u16
-    ANALYZER_STOP         =    0x01_u8
-    ANALYZER_STEM         =    0x02_u8
+    # Four-byte magic header (`"QFTS"`) identifying serialized segments.
+    MAGIC = Bytes[81, 70, 84, 83] # "QFTS"
 
+    # Legacy binary format version 1 (default English stop words only).
+    VERSION_V1 = 1_u16
+
+    # Current binary format version 2 (supports persisted custom stop-word sets).
+    VERSION = 2_u16
+
+    # Header flag bit indicating that positional token offsets are stored.
+    FLAG_POSITIONS = 0x0001_u16
+
+    # Header flag bit indicating that a custom stop-word table follows the header.
+    FLAG_CUSTOM_STOPWORDS = 0x0002_u16
+
+    # Analyzer flag bit indicating `Analyzer#remove_stopwords?` is enabled.
+    ANALYZER_STOP = 0x01_u8
+
+    # Analyzer flag bit indicating `Analyzer#stem?` is enabled.
+    ANALYZER_STEM = 0x02_u8
+
+    # Text `Analyzer` configuration used to build and query this segment.
     getter analyzer : Analyzer
+
+    # BM25 term-frequency saturation parameter `k1`.
     getter k1 : Float64
+
+    # BM25 document-length normalization parameter `b`.
     getter b : Float64
+
+    # Total number of documents stored in this segment.
     getter doc_count : Int64
+
+    # Sum of analyzed token lengths across all documents in this segment.
     getter total_doc_length : Int64
+
+    # Returns `true` if token positions are stored (required for `#search_phrase`).
     getter? has_positions : Bool
+
+    # Lexicographically sorted array of distinct analyzed terms in this segment.
     getter terms : Array(String)
 
     # Flat cache-contiguous posting storage (zero per-posting Array allocations).
@@ -78,6 +140,9 @@ module Fulltext
     @doc_ids : Array(Int64)
     @doc_lengths : Array(Int32)
 
+    # Constructs an `InvertedIndexSegment` from pre-sorted `terms`, corresponding
+    # per-term `postings` arrays (sorted by `doc_id`), sorted `doc_ids`, and
+    # parallel `doc_lengths`.
     def initialize(
       @terms : Array(String),
       postings : Array(Array(SegmentPosting)),
@@ -121,6 +186,7 @@ module Fulltext
       @posting_pos_starts << @posting_positions.size if @has_positions
     end
 
+    # :nodoc:
     protected def initialize(
       @terms : Array(String),
       @term_posting_starts : Array(Int32),
@@ -139,6 +205,7 @@ module Fulltext
       @doc_count = @doc_ids.size.to_i64
     end
 
+    # :nodoc:
     protected def self.from_flat(
       terms : Array(String),
       term_posting_starts : Array(Int32),
@@ -174,6 +241,14 @@ module Fulltext
     # Low-allocation streaming builder for monotonic unique `doc_id`s (e.g. cold
     # storage table flushes). Stores postings in flat per-term primitive arrays
     # and interns each distinct term `String` exactly once across the segment.
+    #
+    # ```
+    # builder = Fulltext::InvertedIndexSegment::Builder.new
+    # builder.add_text(1_i64, "Crystal streaming search engine")
+    # builder.add_bytes(5_i64, "Fast columnar storage engine".to_slice)
+    # segment = builder.finish
+    # segment.doc_count # => 2_i64
+    # ```
     class Builder
       @analyzer : Analyzer
       @k1 : Float64
@@ -193,6 +268,13 @@ module Fulltext
       @has_last = false
       @doc_pairs = Array({Int32, Int32}).new(32)
 
+      # Creates a new streaming segment builder.
+      #
+      # - `analyzer`: text analyzer applied to every added document.
+      # - `k1`, `b`: BM25 ranking parameters recorded in the resulting segment.
+      # - `include_positions`: whether to store token positions for phrase search.
+      # - `max_terms`: optional cap on distinct dictionary terms.
+      # - `initial_docs`: initial capacity hint for document metadata arrays.
       def initialize(
         @analyzer : Analyzer = Analyzer.new,
         @k1 : Float64 = 1.2,
@@ -205,14 +287,24 @@ module Fulltext
         @doc_lengths = Array(Int32).new(initial_docs)
       end
 
+      # Returns `true` if no documents have been added yet.
       def empty? : Bool
         @doc_ids.empty?
       end
 
+      # Analyzes and appends `text` under `doc_id`.
+      #
+      # Raises `ArgumentError` if `doc_id` is not strictly greater than the
+      # previously added document ID.
       def add_text(doc_id : Int64, text : String) : Nil
         add_bytes(doc_id, text.to_slice)
       end
 
+      # Analyzes and appends UTF-8 `text` bytes under `doc_id` without allocating
+      # an intermediate `String` for ASCII inputs.
+      #
+      # Raises `ArgumentError` if `doc_id` is not strictly greater than the
+      # previously added document ID.
       def add_bytes(doc_id : Int64, text : Bytes) : Nil
         if @has_last && doc_id <= @last_doc_id
           raise ArgumentError.new("InvertedIndexSegment::Builder requires strictly increasing doc_ids (got #{doc_id} after #{@last_doc_id})")
@@ -298,6 +390,8 @@ module Fulltext
         end
       end
 
+      # Sorts the term dictionary and freezes all accumulated postings into an
+      # immutable `InvertedIndexSegment`.
       def finish : InvertedIndexSegment
         n_terms = @terms.size
         order = Array(Int32).new(n_terms) { |i| i }
@@ -453,15 +547,18 @@ module Fulltext
       )
     end
 
+    # Returns the number of distinct analyzed terms in the segment dictionary.
     def term_count : Int32
       @terms.size
     end
 
+    # Returns the average analyzed token length across all documents in the segment.
     def avg_doc_length : Float64
       return 0.0 if @doc_count == 0
       @total_doc_length.to_f64 / @doc_count.to_f64
     end
 
+    # Returns the analyzed token length for `doc_id`, or `nil` if not present.
     def doc_length(doc_id : Int64) : Int32?
       idx = @doc_ids.bsearch_index { |d| d >= doc_id }
       return nil unless idx && @doc_ids[idx] == doc_id
@@ -498,6 +595,7 @@ module Fulltext
       out
     end
 
+    # Returns `true` if the already-analyzed `term` exists in the segment dictionary.
     def contains_term?(term : String) : Bool
       !lookup_term_index(term).nil?
     end
@@ -891,6 +989,12 @@ module Fulltext
       Slice.new(buf, pos)
     end
 
+    # Deserializes an `InvertedIndexSegment` from raw `bytes` after verifying
+    # the trailing IEEE CRC32 checksum and validating header/table bounds.
+    #
+    # Supports both v2 (with custom stop-word persistence) and legacy v1 segments.
+    # Raises `Fulltext::Error` on truncation, invalid magic, unsupported version,
+    # CRC32 mismatch, or corrupted counts.
     def self.from_bytes(bytes : Bytes) : InvertedIndexSegment
       raise Error.new("InvertedIndexSegment data too short (#{bytes.size} bytes)") if bytes.size < 8
       body_len = bytes.size - 4
@@ -901,15 +1005,20 @@ module Fulltext
       parse_body_ptr(ptr, body_len)
     end
 
+    # Reads all remaining bytes from `io` and deserializes an `InvertedIndexSegment`
+    # via `.from_bytes`. Raises `Fulltext::Error` on invalid or corrupted data.
     def self.read_from(io : IO) : InvertedIndexSegment
       raw = io.getb_to_end
       from_bytes(raw)
     end
 
+    # Serializes this segment via `#to_bytes` and writes it to `path`.
     def write_file(path : String) : Nil
       File.write(path, to_bytes)
     end
 
+    # Reads a serialized segment file from `path` and deserializes it via `.from_bytes`.
+    # Raises `Fulltext::Error` on invalid or corrupted data.
     def self.from_file(path : String) : InvertedIndexSegment
       from_bytes(File.read(path).to_slice)
     end
@@ -1440,5 +1549,6 @@ module Fulltext
     end
   end
 
+  # Shorthand alias for `InvertedIndexSegment`.
   alias Segment = InvertedIndexSegment
 end

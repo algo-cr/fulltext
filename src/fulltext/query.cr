@@ -268,24 +268,41 @@ module Fulltext
 
   # Occurrence requirement for a clause inside a `BooleanQuery`.
   enum Occur : UInt8
+    # The clause must match (`+` / `AND`).
     Must
+    # The clause should match (`OR`); at least one `Should` clause must match
+    # when no `Must` clauses are present.
     Should
+    # The clause must not match (`-` / `NOT`).
     MustNot
   end
 
-  # Single weighted clause inside a `BooleanQuery`.
+  # Single weighted clause inside a `BooleanQuery`, pairing a sub-query with an
+  # `Occur` requirement.
   struct BooleanClause
+    # Sub-query evaluated for this clause.
     getter query : Query
+
+    # Occurrence requirement (`Occur::Must`, `Occur::Should`, or `Occur::MustNot`).
     getter occur : Occur
 
+    # Creates a new `BooleanClause` wrapping `query` with occurrence `occur`.
     def initialize(@query : Query, @occur : Occur = Occur::Should)
     end
   end
 
   # Base AST node for Lucene/Tantivy-style structured queries.
+  #
+  # Concrete subclasses include `TermQuery`, `PhraseQuery`, `PrefixQuery`,
+  # `WildcardQuery`, `FuzzyQuery`, and `BooleanQuery`. Queries can be built
+  # programmatically or parsed from Lucene syntax via `QueryParser.parse`, and
+  # executed against an `InvertedIndex` (`InvertedIndex#search(Query)`) or
+  # directly against standalone text (`#matches_text?`).
   abstract class Query
+    # Multiplicative score boost applied to this query node (default: `1.0`).
     property boost : Float64
 
+    # Initializes the query with the given score `boost`.
     def initialize(@boost : Float64 = 1.0)
     end
 
@@ -304,6 +321,7 @@ module Fulltext
       matches_analyzed?(term_positions, analyzer)
     end
 
+    # :nodoc:
     protected abstract def matches_analyzed?(
       term_positions : Hash(String, Array(Int32)),
       analyzer : Analyzer,
@@ -312,12 +330,15 @@ module Fulltext
 
   # Matches documents containing a single term (analyzed via the index's `Analyzer`).
   class TermQuery < Query
+    # Raw (unanalyzed) term string matched by this query.
     getter term : String
 
+    # Creates a `TermQuery` matching `term` with optional score `boost`.
     def initialize(@term : String, boost : Float64 = 1.0)
       super(boost)
     end
 
+    # :nodoc:
     protected def matches_analyzed?(
       term_positions : Hash(String, Array(Int32)),
       analyzer : Analyzer,
@@ -330,20 +351,30 @@ module Fulltext
 
   # Matches documents containing a phrase of terms within positional `slop`.
   class PhraseQuery < Query
+    # Raw phrase text whose analyzed tokens must appear within `#slop` positions.
     getter phrase : String
+
+    # Maximum allowed positional edit slop (`0` requires an exact consecutive phrase).
     getter slop : Int32
 
+    # Creates a `PhraseQuery` from a phrase string with optional `slop` and `boost`.
+    #
+    # Raises `ArgumentError` if `slop < 0`.
     def initialize(@phrase : String, @slop : Int32 = 0, boost : Float64 = 1.0)
       raise ArgumentError.new("PhraseQuery slop must be >= 0, got #{@slop}") if @slop < 0
       super(boost)
     end
 
+    # Creates a `PhraseQuery` by joining `terms` with spaces, with optional `slop` and `boost`.
+    #
+    # Raises `ArgumentError` if `slop < 0`.
     def initialize(terms : Array(String), @slop : Int32 = 0, boost : Float64 = 1.0)
       raise ArgumentError.new("PhraseQuery slop must be >= 0, got #{@slop}") if @slop < 0
       @phrase = terms.join(' ')
       super(boost)
     end
 
+    # :nodoc:
     protected def matches_analyzed?(
       term_positions : Hash(String, Array(Int32)),
       analyzer : Analyzer,
@@ -369,12 +400,15 @@ module Fulltext
 
   # Matches documents containing any term starting with normalized `prefix`.
   class PrefixQuery < Query
+    # Unnormalized prefix string expanded against the term dictionary.
     getter prefix : String
 
+    # Creates a `PrefixQuery` matching terms starting with `prefix` and optional score `boost`.
     def initialize(@prefix : String, boost : Float64 = 1.0)
       super(boost)
     end
 
+    # :nodoc:
     protected def matches_analyzed?(
       term_positions : Hash(String, Array(Int32)),
       analyzer : Analyzer,
@@ -389,12 +423,15 @@ module Fulltext
 
   # Matches documents containing any indexed term matching a glob `pattern` (`*`, `?`).
   class WildcardQuery < Query
+    # Glob pattern (`*` for zero or more characters, `?` for any single character).
     getter pattern : String
 
+    # Creates a `WildcardQuery` matching `pattern` with optional score `boost`.
     def initialize(@pattern : String, boost : Float64 = 1.0)
       super(boost)
     end
 
+    # :nodoc:
     protected def matches_analyzed?(
       term_positions : Hash(String, Array(Int32)),
       analyzer : Analyzer,
@@ -408,15 +445,22 @@ module Fulltext
   # Matches documents containing any indexed term within Damerau-Levenshtein
   # `max_edit_distance` (1 or 2) of `term`.
   class FuzzyQuery < Query
+    # Target term compared against indexed dictionary terms.
     getter term : String
+
+    # Maximum Damerau-Levenshtein edit distance (`1` or `2`).
     getter max_edit_distance : Int32
 
+    # Creates a `FuzzyQuery` matching terms within `max_edit_distance` edits of `term`.
+    #
+    # Raises `ArgumentError` unless `max_edit_distance` is `1` or `2`.
     def initialize(@term : String, max_edit_distance : Int32 = 2, boost : Float64 = 1.0)
       raise ArgumentError.new("FuzzyQuery max_edit_distance must be 1 or 2, got #{max_edit_distance}") unless max_edit_distance == 1 || max_edit_distance == 2
       @max_edit_distance = max_edit_distance
       super(boost)
     end
 
+    # :nodoc:
     protected def matches_analyzed?(
       term_positions : Hash(String, Array(Int32)),
       analyzer : Analyzer,
@@ -432,20 +476,33 @@ module Fulltext
     end
   end
 
-  # Boolean combination of sub-queries with `Must` (+ / AND), `Should` (OR),
-  # and `MustNot` (- / NOT) clauses.
+  # Boolean combination of sub-queries with `Occur::Must` (`+` / `AND`),
+  # `Occur::Should` (`OR`), and `Occur::MustNot` (`-` / `NOT`) clauses.
+  #
+  # ```
+  # query = Fulltext::BooleanQuery.new
+  #   .add(Fulltext::TermQuery.new("crystal", boost: 2.0), Fulltext::Occur::Must)
+  #   .add(Fulltext::PhraseQuery.new("streaming engine", slop: 1), Fulltext::Occur::Should)
+  #   .add(Fulltext::TermQuery.new("deprecated"), Fulltext::Occur::MustNot)
+  #
+  # query.matches_text?("Crystal streaming engine") # => true
+  # ```
   class BooleanQuery < Query
+    # Ordered list of `BooleanClause` entries in this boolean query.
     getter clauses : Array(BooleanClause)
 
+    # Creates a `BooleanQuery` from `clauses` with optional score `boost`.
     def initialize(@clauses : Array(BooleanClause) = [] of BooleanClause, boost : Float64 = 1.0)
       super(boost)
     end
 
+    # Appends a new `BooleanClause` for `query` with occurrence `occur` and returns `self`.
     def add(query : Query, occur : Occur = Occur::Should) : self
       @clauses << BooleanClause.new(query, occur)
       self
     end
 
+    # :nodoc:
     protected def matches_analyzed?(
       term_positions : Hash(String, Array(Int32)),
       analyzer : Analyzer,
@@ -488,6 +545,12 @@ module Fulltext
   # - Unary operators: `+must`, `-must_not`, `NOT term`
   # - Binary operators: `AND`, `OR`, `NOT` (precedence: `NOT` > `AND` > `OR`)
   # - Parenthesized sub-expressions: `(crystal OR rust) AND -python`
+  #
+  # ```
+  # query = Fulltext::QueryParser.parse(%((crytsal~1 OR rust) AND "streaming engine" -python))
+  # query.matches_text?("Crystal streaming engine for analytics") # => true
+  # query.matches_text?("Crystal streaming engine in Python")     # => false
+  # ```
   class QueryParser
     private enum TokKind : UInt8
       LParen
@@ -519,15 +582,24 @@ module Fulltext
       end
     end
 
+    # Default occurrence assigned to juxtaposed clauses without an explicit operator.
     getter default_occur : Occur
 
+    # Creates a new `QueryParser` using `default_occur` for implicit clauses.
     def initialize(@default_occur : Occur = Occur::Should)
     end
 
+    # Parses `input` into a `Query` AST using the given `default_occur`.
+    #
+    # Raises `ArgumentError` on malformed query syntax (e.g., unclosed parentheses,
+    # unterminated quotes, or invalid boost values).
     def self.parse(input : String, default_occur : Occur = Occur::Should) : Query
       new(default_occur: default_occur).parse(input)
     end
 
+    # Parses `input` into a `Query` AST. Returns an empty `BooleanQuery` for blank input.
+    #
+    # Raises `ArgumentError` on malformed query syntax.
     def parse(input : String) : Query
       tokens = lex(input)
       return BooleanQuery.new if tokens.size <= 1 # only Eof
@@ -760,9 +832,6 @@ module Fulltext
     end
   end
 
-  # ------------------------------------------------------------------
-  # Snippet Highlighter
-  # ------------------------------------------------------------------
   private struct HighlightMatcher
     getter exact_terms : Set(String)
     getter prefixes : Array(String)
@@ -808,8 +877,25 @@ module Fulltext
     end
   end
 
-  # Generates a highlighted snippet of at most `max_len` characters (excluding tags)
-  # wrapping query-matching tokens in `pre_tag`..`post_tag`.
+  # Generates a highlighted snippet of at most `max_len` characters (excluding
+  # tags and ellipsis markers), wrapping query-matching tokens in `pre_tag` and
+  # `post_tag`.
+  #
+  # When `text` is longer than `max_len`, selects a window centered around the
+  # densest cluster of matched tokens snapped to word boundaries, prefixing and
+  # suffixing `"..."` where truncated. Accepts either a pre-parsed `Query` or a
+  # Lucene query string (falling back to plain analyzed tokenization if `query`
+  # is not valid Lucene syntax).
+  #
+  # ```
+  # Fulltext.highlight(
+  #   "Crystal streaming engine for fast analytics",
+  #   %("streaming engine"),
+  #   pre_tag: "<mark>",
+  #   post_tag: "</mark>",
+  # )
+  # # => "Crystal <mark>streaming</mark> <mark>engine</mark> for fast analytics"
+  # ```
   def self.highlight(
     text : String,
     query : String | Query,

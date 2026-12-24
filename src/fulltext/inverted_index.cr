@@ -5,18 +5,35 @@ require "./segment"
 require "./query"
 
 module Fulltext
-  # Single document entry inside a term's posting list.
+  # Single document entry inside a term's posting list returned by `InvertedIndex#postings_for`.
   struct Posting
+    # Term frequency (number of occurrences of the term in the document).
     getter tf : Int32
+
+    # Zero-based original token positions of the term in the document.
     getter positions : Array(Int32)
 
+    # Creates a `Posting` with term frequency `tf` and token `positions`.
     def initialize(@tf : Int32, @positions : Array(Int32))
     end
   end
 
-  # In-memory positional inverted index with Okapi BM25 ranking, incremental
-  # add/update/delete support, exact positional phrase search, prefix search,
+  # Thread-safe (`Sync::Mutex`) in-memory positional inverted index with Okapi
+  # BM25 ranking, exact WAND (Weak-AND) top-k pruning, incremental
+  # add/update/delete support, tombstone compaction, exact and sloppy phrase
+  # search, prefix search, Lucene-style structured queries, snippet highlighting,
   # and optional stored document fields.
+  #
+  # ```
+  # index = Fulltext::InvertedIndex.new
+  # index.add_document(1_i64, "Crystal streaming search engine", fields: {"title" => "Doc 1"})
+  # index.add_document(2_i64, "Distributed columnar storage engine", fields: {"title" => "Doc 2"})
+  #
+  # index.search("streaming search", limit: 5).first[0]    # => 1_i64
+  # index.search_phrase("columnar storage").first[0]       # => 2_i64
+  # index.search_query("crytsal~1 AND -columnar").first[0] # => 1_i64
+  # index.stored_field(1_i64, "title")                     # => "Doc 1"
+  # ```
   class InvertedIndex
     # Compact cache-contiguous posting list for a single term.
     # `idocs` is strictly ascending because internal doc IDs increase monotonically.
@@ -249,12 +266,22 @@ module Fulltext
       end
     end
 
+    # :nodoc:
     RAW_CACHE_MAX_ENTRIES = 8192
 
+    # Text `Analyzer` applied when indexing documents and parsing search queries.
     getter analyzer : Analyzer
+
+    # Okapi BM25 term-frequency saturation parameter `k1` (default: `1.2`).
     getter k1 : Float64
+
+    # Okapi BM25 document-length normalization parameter `b` (default: `0.75`).
     getter b : Float64
+
+    # Optional maximum number of distinct active terms allowed in the dictionary.
     getter max_terms : Int64?
+
+    # Optional maximum number of live documents allowed in the index.
     getter max_docs : Int64?
 
     @mutex = Sync::Mutex.new(:reentrant)
@@ -329,6 +356,15 @@ module Fulltext
     @cached_dl_avgdl : Float64 = -1.0
     @cached_dl_limit : Int32 = -1
 
+    # Creates a new empty `InvertedIndex`.
+    #
+    # - `analyzer`: `Analyzer` used for tokenization, stop-word filtering, and stemming.
+    # - `k1`: BM25 term-frequency saturation parameter (default: `1.2`).
+    # - `b`: BM25 document-length normalization parameter (default: `0.75`).
+    # - `max_terms`: optional cap on distinct active terms; excess new terms are
+    #   dropped and counted in `#dropped_terms_count`.
+    # - `max_docs`: optional cap on live documents; excess inserts are dropped
+    #   and counted in `#dropped_docs_count`.
     def initialize(
       @analyzer : Analyzer = Analyzer.new,
       @k1 : Float64 = 1.2,
@@ -382,10 +418,12 @@ module Fulltext
       @cached_inv_tf1_tbl = Slice(Float64).new(128, 0.0)
     end
 
+    # Number of new term insertions skipped because `#max_terms` was reached.
     def dropped_terms_count : Int64
       @mutex.synchronize { @dropped_terms_count }
     end
 
+    # Number of new document insertions skipped because `#max_docs` was reached.
     def dropped_docs_count : Int64
       @mutex.synchronize { @dropped_docs_count }
     end
@@ -2699,9 +2737,7 @@ module Fulltext
       top_k_finish(heap)
     end
 
-    # ------------------------------------------------------------------
-    # Cached BM25 Length-Normalization LUT
-    # ------------------------------------------------------------------
+    # Ensures the cached BM25 length-normalization LUT is valid for `avgdl`.
     @[AlwaysInline]
     private def ensure_dl_lut(avgdl : Float64) : {Int32, Pointer(Float64), Pointer(Float64)}
       dl_limit = @max_doc_len < 127 ? @max_doc_len : 127
@@ -2739,10 +2775,8 @@ module Fulltext
       @cached_dl_limit = dl_limit
     end
 
-    # ------------------------------------------------------------------
-    # Structured Query AST Evaluation (sorted internal-idoc pairs, zero Hash!)
-    # ------------------------------------------------------------------
-    # Returns `{idoc, score}` sorted by strictly ascending `idoc`.
+    # Evaluates a structured `Query` AST and returns `{idoc, score}` pairs sorted
+    # by strictly ascending internal `idoc`.
     private def evaluate_query_idocs(
       query : Query,
       corpus_stats : CorpusStats?,

@@ -1,7 +1,21 @@
 module Fulltext
   # Text analyzer performing Unicode lowercase normalization, alphanumeric
-  # tokenization, optional English stop-word filtering, and lightweight
-  # English suffix stemming.
+  # tokenization, optional English stop-word filtering, minimum token length
+  # filtering, and lightweight Porter-inspired English suffix stemming.
+  #
+  # Uses a zero-allocation ASCII fast path and falls back automatically to full
+  # Unicode handling when non-ASCII bytes are encountered. Token positions
+  # preserve gaps across removed stop words and short tokens so positional
+  # phrase queries remain accurate.
+  #
+  # ```
+  # analyzer = Fulltext::Analyzer.new
+  # analyzer.tokenize("The quick brown foxes are jumping")
+  # # => ["quick", "brown", "fox", "jump"]
+  #
+  # analyzer.tokenize_with_positions("The fast streaming engine in Crystal")
+  # # => [{"fast", 1}, {"stream", 2}, {"engin", 3}, {"crystal", 5}]
+  # ```
   class Analyzer
     # Standard English stop words excluded when `remove_stopwords` is enabled.
     DEFAULT_STOPWORDS = Set{
@@ -99,7 +113,7 @@ module Fulltext
       end
     end
 
-    DEFAULT_STOPWORD_TABLE = StopwordTable.new(DEFAULT_STOPWORDS)
+    private DEFAULT_STOPWORD_TABLE = StopwordTable.new(DEFAULT_STOPWORDS)
 
     # 256-byte ASCII character class table:
     #   0 = delimiter / non-alnum
@@ -115,13 +129,28 @@ module Fulltext
       end
     end
 
+    # Returns `true` if stop words in `#stopwords` are filtered out during analysis.
     getter? remove_stopwords : Bool
+
+    # Returns `true` if English suffix stemming is applied during analysis.
     getter? stem : Bool
+
+    # Set of lowercased stop words excluded when `#remove_stopwords?` is `true`.
     getter stopwords : Set(String)
+
+    # Minimum token length (in bytes for ASCII, characters for Unicode) required
+    # for a token to be emitted.
     getter min_token_length : Int32
 
     @sw_table : StopwordTable
 
+    # Creates a new `Analyzer` with configurable normalization pipeline stages.
+    #
+    # - `remove_stopwords`: omit tokens present in `stopwords` (default: `true`).
+    # - `stem`: apply Porter-inspired English suffix stemming (default: `true`).
+    # - `stopwords`: stop-word set to filter when `remove_stopwords` is `true`
+    #   (default: `DEFAULT_STOPWORDS`).
+    # - `min_token_length`: minimum token length to retain (default: `1`).
     def initialize(
       @remove_stopwords : Bool = true,
       @stem : Bool = true,
@@ -131,9 +160,7 @@ module Fulltext
       @sw_table = @stopwords.same?(DEFAULT_STOPWORDS) ? DEFAULT_STOPWORD_TABLE : StopwordTable.new(@stopwords)
     end
 
-    # Scans raw lowercased ASCII alphanumeric tokens without stop-word removal
-    # or stemming, yielding `(raw_bytes, original_pos)`. Used by `InvertedIndex`
-    # raw-token cache to skip repeated stop-word & stemming work.
+    # :nodoc:
     protected def each_raw_ascii_token_bytes(text : String, & : Bytes, Int32 ->) : Nil
       src = text.to_unsafe
       slen = text.bytesize
@@ -186,6 +213,7 @@ module Fulltext
       end
     end
 
+    # :nodoc:
     @[AlwaysInline]
     protected def stopword_bytes?(ptr : Pointer(UInt8), len : Int32) : Bool
       @remove_stopwords && @sw_table.includes_bytes?(ptr, len)
@@ -327,7 +355,7 @@ module Fulltext
       tokens
     end
 
-    # Zero-allocation iterator yielding normalized lowercased prefix byte slices.
+    # :nodoc:
     protected def each_normalized_prefix_bytes(text : String, & : Bytes ->) : Nil
       if text.ascii_only?
         src = text.to_unsafe
@@ -497,7 +525,7 @@ module Fulltext
       end
     end
 
-    # Zero-allocation in-place ASCII stemmer matching `stem_word_unicode` bit-for-bit.
+    # :nodoc:
     protected def stem_bytes_in_place(buf : Pointer(UInt8), len : Int32) : Int32
       return len if len <= 2
 

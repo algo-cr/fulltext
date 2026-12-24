@@ -47,12 +47,13 @@ puts index.highlight("Crystal streaming search engine", %("streaming search"))
 seg = index.to_segment
 bytes = seg.to_bytes
 restored = Fulltext::Segment.from_bytes(bytes)
+puts restored.search("streaming search", limit: 5)
 
 # Adaptive trigram skip filter
 trigram = Fulltext::TrigramIndex.for_rows(1_000)
 trigram.add_text("connection timeout on upstream cluster")
-trigram.might_contain?("timeout")  # => true
-trigram.might_contain?("deadlock") # => false
+puts trigram.might_contain?("timeout")  # => true
+puts trigram.might_contain?("deadlock") # => false
 ```
 
 ## Testing & Benchmarking
@@ -64,3 +65,7 @@ crystal spec -Dexecution_context
 crystal run --release -Dexecution_context bench/benchmark.cr
 crystal run --release -Dexecution_context bench/benchmark.cr -- --json
 ```
+
+## License
+
+MIT License. See [LICENSE](LICENSE) for details.
