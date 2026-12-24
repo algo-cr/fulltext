@@ -11,7 +11,7 @@ description: |
 dependencies:
   trigram:
     github: algo-cr/trigram
-    branch: main
+    version: ~> 1.0.0
 
 homepage: https://github.com/algo-cr/fulltext
 repository: https://github.com/algo-cr/fulltext

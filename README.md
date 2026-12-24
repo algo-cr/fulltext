@@ -18,7 +18,7 @@ Add this to your application's `shard.yml`:
 dependencies:
   fulltext:
     github: algo-cr/fulltext
-    branch: main
+    version: ~> 1.0.0
 ```
 
 Depends on [`algo-cr/trigram`](https://github.com/algo-cr/trigram) and Crystal stdlib (`sync`, `digest/crc32`).
